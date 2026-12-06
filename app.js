@@ -45,7 +45,9 @@ function enter(data,isHost=false){
   me=sessionStorage.getItem(storage+'player:'+code)??'';joined=Boolean(me);
   history.replaceState(null,'','?room='+encodeURIComponent(code));setState(data);
   const link=new URL(location.href);link.hash='';
-  $('qr').replaceChildren();new QRCode($('qr'),{text:link.href,width:170,height:170,correctLevel:QRCode.CorrectLevel.M});
+  const qr=window.qrcode(0,'M');qr.addData(link.href);qr.make();
+  const image=new Image(170,170);image.alt='게임방 '+code+' 참가 QR코드';image.src=qr.createDataURL(5,20);
+  $('qr').replaceChildren(image);
   $('copy').onclick=()=>navigator.clipboard.writeText(link.href).then(()=>notice('참가 링크를 복사했어요.')).catch(()=>notice(link.href));
 }
 function setState(data){
@@ -67,6 +69,7 @@ $('ready').onclick=safe(async()=>{
   setState(await api('ready',{ready:!player.ready}));
 });
 $('start').onclick=safe(async()=>setState(await api('start')));
+$('reset').onclick=safe(async()=>setState(await api('reset')));
 function practice(){
   const p={id:'solo',name:'나',skin:Number($('skin').value),ready:true};reset(p);
   me=p.id;offset=0;host=false;code='';
@@ -155,7 +158,8 @@ function frame(t){
   const done=phase==='done'&&t-finishedAt>900;
   show('home',false);show('lobby',phase==='lobby');show('race',phase!=='lobby'&&!done);show('result',done);
   show('input',!done&&(joined||solo)&&mode!=='touch');
-  show('gainlabel',mode!=='motion');
+  show('gainlabel',mode!=='motion');show('reset',host&&phase!=='lobby'&&!done);
+  $('race').classList.toggle('hit',t-inputStamp<170&&inputStamp>0);
   if(phase==='lobby'){
     $('roominfo').textContent=(solo?'혼자 연습하기':'방 '+code)+' · '+modes[mode];
     show('invite',host);show('profile',!host&&!joined&&!solo);show('ready',joined&&!!player);show('start',host||!!solo);
@@ -177,7 +181,8 @@ function frame(t){
   $('countdown').textContent=count|| (phase==='done'?'결승!':clock()-start<450?'출발!':'');
   if(sound&&count&&count!==lastTime)tone(330, .16,.10);
   lastTime=count;
-  $('timer').textContent=(phase==='countdown'?30:remain/1000).toFixed(1)+'초';
+  const finish=leader?.finish;
+  $('timer').textContent=(phase==='countdown'?30:phase==='done'?Math.max(0,(LIMIT-(finish??LIMIT))/1000):remain/1000).toFixed(1)+'초';
   $('leader').textContent=leader?'👑 '+leader.name+' 선두':'';
   const combo=player&&clock()-start-player.last<=650?player.combo:0;
   $('stats').textContent=player?'박수 '+player.count+'회 · '+combo+'콤보'+(combo>=20?' · 황금양 모드':combo>=10?' · 슈퍼 부스터':combo>=5?' · 스피드 업':''):
