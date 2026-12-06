@@ -16,7 +16,7 @@ createServer(async(req,res)=>{
       return await handler(req,res);
     }
     const path=url.pathname==='/'?'/index.html':url.pathname;
-    if(!/^\/(?:vendor\/)?[a-z.]+$/.test(path))throw Error();
+    if(path!=='/download/sheep-race-2027.html'&&!/^\/(?:vendor\/)?[a-z.]+$/.test(path))throw Error();
     const type=mime[path.split('.').at(-1)];
     if(!type)throw Error();
     const data=await readFile(new URL('.'+path,import.meta.url));

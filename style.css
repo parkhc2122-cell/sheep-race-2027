@@ -14,3 +14,5 @@
 .fullscreen #input video{max-height:75px;width:auto}
 body.fullscreen:not(:fullscreen){min-height:100dvh}
 @media(max-width:680px){.fullscreen main{padding:7px}.fullscreen #liveboard{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.download{display:inline-block;padding:12px;border-radius:12px;border:1px solid #d3c4a6;background:#fff9ec;color:inherit;font-weight:850;text-decoration:none}
