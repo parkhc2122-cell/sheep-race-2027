@@ -9,6 +9,7 @@ Object.entries(modes).forEach(([key,label])=>option($('mode'),label,key));
 sheep.forEach((name,i)=>option($('skin'),name,i));
 let code=new URLSearchParams(location.search).get('room')?.toUpperCase()??'';
 let host=false,me='',joined=false,state=null,solo=null,offset=0,queue=[],seq=0,round=-1,lastHit=-Infinity,network=false;
+let pendingHits=[], sent=0, lastTick=0, fullscreenFallback=false;
 let activeMode='',stops=[],sound=false,music=false,audio,finishedAt=0,resultRound=-1,lastTime='',lastRoster='',inputStamp=0;
 const displays=new Map();
 const storage='sheep-race:';
@@ -29,7 +30,20 @@ $('sound').onclick=()=>toggle('sound',sound=!sound);
 $('music').onclick=()=>toggle('music',music=!music);
 let note=0;
 setInterval(()=>{if(music)tone([262,330,392,523,392,330,294,349][note++%8],.25,.027,'triangle');},320);
-$('full').onclick=()=>Promise.resolve().then(()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(()=>notice('이 브라우저에서는 전체 화면 전환을 지원하지 않아요.'));
+function fullscreenLabel(){
+  const on=!!document.fullscreenElement||fullscreenFallback;
+  document.body.classList.toggle('fullscreen',on);
+  $('full').textContent=on?'전체 화면 종료':'전체 화면';
+  $('full').setAttribute('aria-pressed',on);
+}
+$('full').onclick=async()=>{
+  if(document.fullscreenElement)await document.exitFullscreen();
+  else if(fullscreenFallback)fullscreenFallback=false;
+  else try{await document.documentElement.requestFullscreen();}catch{fullscreenFallback=true;}
+  fullscreenLabel();
+};
+document.addEventListener('fullscreenchange',fullscreenLabel);
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&fullscreenFallback){fullscreenFallback=false;fullscreenLabel();}});
 async function api(op,body={}){
   const start=Date.now(), read=op==='read';
   const res=await fetch('./api/room'+(read?'?code='+encodeURIComponent(body.code??code):''),read?{cache:'no-store'}:{
@@ -37,7 +51,7 @@ async function api(op,body={}){
   const data=await res.json().catch(()=>({}));
   if(!res.ok)throw Error(data.error??'게임방 서버에 연결하지 못했어요.');
   const end=Date.now();
-  if(!state||end-start<900)offset=data.now-(start+end)/2;
+  if(read&&end-start<1000)offset=data.now-(start+end)/2;
   return data;
 }
 function enter(data,isHost=false){
@@ -52,7 +66,7 @@ function enter(data,isHost=false){
 }
 function setState(data){
   if(state?.code===data.code&&(data.round<state.round||(data.round===state.round&&data.now<state.now)))return;
-  if(data.round!==round){queue=[];seq=0;round=data.round;displays.clear();finishedAt=0;resultRound=-1;}
+  if(data.round!==round){queue=[];pendingHits=[];seq=0;sent=0;lastTick=0;round=data.round;displays.clear();finishedAt=0;resultRound=-1;}
   if(data.me){me=data.me;joined=true;sessionStorage.setItem(storage+'player:'+data.code,me);}
   state=data;
 }
@@ -94,7 +108,11 @@ function input(){
   if(time<0||time>=LIMIT)return;
   if(sound)tone(540+((seq%5)*65),.09,.055,'triangle');
   if(solo)clap(solo.players[0],time);
-  else if(joined){queue.push({seq:++seq,time});if(queue.length>12)queue.shift();}
+  else if(joined){
+    const hit={seq:++seq,time};queue.push(hit);pendingHits.push(hit);
+    if(queue.length>32)queue.shift();
+    sync();
+  }
 }
 $('tap').onpointerdown=e=>{e.preventDefault();if(state?.mode==='touch')input();};
 $('tap').onclick=e=>{if(e.detail===0&&state?.mode==='touch')input();};
@@ -110,6 +128,7 @@ $('sensor').onclick=safe(async()=>{
   };
   try{
     if(mode!=='motion')stops.push(await microphone(()=>detected('audio'),signal,()=>+$('gain').value));
+    if(mode==='audio')await new Promise(resolve=>setTimeout(resolve,2000));
     if(mode!=='audio')stops.push(await camera($('camera'),()=>detected('motion'),signal));
     activeMode=mode;
   }catch(e){
@@ -120,16 +139,20 @@ $('sensor').onclick=safe(async()=>{
 async function sync(){
   if(!code||!state||solo||network)return;
   network=true;
-  const batch=queue.splice(0,5), sentRound=round;
+  const batch=queue.splice(0,12), sentRound=round;
   try{
-    const data=batch.length?await api('clap',{hits:batch,round:sentRound}):await api('read');
+    const fallback=me&&state.players[0]?.id===me&&clock()-(state.updated??state.start)>4000;
+    const tick=state.phase==='race'&&(host||fallback)&&Date.now()-lastTick>650;
+    if(tick&&!batch.length)lastTick=Date.now();
+    const data=batch.length?await api('clap',{hits:batch,round:sentRound}):tick?await api('tick'):await api('read');
+    if(data.accepted&&data.round===round)sent=Math.max(sent,data.accepted.seq);
     setState(data);if($('notice').textContent.startsWith('연결 복구 중'))notice('');
   }catch(e){
-    if(batch.length&&round===sentRound)queue.unshift(...batch);
+    if(batch.length&&round===sentRound)queue.unshift(...batch.filter(hit=>hit.seq>sent&&clock()-state.start-hit.time<3500));
     notice('연결 복구 중 · '+e.message);
   }finally{network=false;}
 }
-setInterval(sync,420);
+setInterval(sync,520);
 function fillResult(players){
   $('podium').replaceChildren();$('standings').replaceChildren();
   players.slice(0,3).forEach((p,i)=>{
@@ -150,25 +173,41 @@ function frame(t){
   if(solo)setState(snapshot(solo,Date.now()));
   if(!state){render($('hero'),[],null,t/70,true);return;}
   const {phase,players,start,mode}=state, rank=ranked(players), leader=rank[0];
-  const player=players.find(p=>p.id===me), remain=Math.max(0,LIMIT-(clock()-start));
+  const officialPlayer=players.find(p=>p.id===me);
+  let player=officialPlayer;
+  if(!solo&&officialPlayer&&phase==='race'){
+    pendingHits=pendingHits.filter(hit=>hit.seq>officialPlayer.seq&&clock()-start-hit.time<4000);
+    if(pendingHits.length){
+      player={...officialPlayer};
+      for(const hit of pendingHits)clap(player,Math.max(player.time+(hit.seq-officialPlayer.seq)*GAP,hit.time));
+    }
+  }
+  const remain=Math.max(0,LIMIT-(clock()-start));
   if(phase==='done'&&!finishedAt){
     finishedAt=t;
     if(sound)[392,523,659,784].forEach((hz,i)=>setTimeout(()=>tone(hz,.35,.10,'triangle'),i*110));
   }
   const done=phase==='done'&&t-finishedAt>900;
   show('home',false);show('lobby',phase==='lobby');show('race',phase!=='lobby'&&!done);show('result',done);
-  show('input',!done&&(joined||solo)&&mode!=='touch');
-  show('gainlabel',mode!=='motion');show('reset',host&&phase!=='lobby'&&!done);
+  show('input',!done&&(joined||solo)&&(mode!=='touch'||(joined&&phase==='lobby')));
+  show('sensor',mode!=='touch');
+  show('gainlabel',mode!=='motion'&&mode!=='touch');
+  show('reset',host&&phase!=='lobby'&&!done);
   $('race').classList.toggle('hit',t-inputStamp<170&&inputStamp>0);
   if(phase==='lobby'){
     $('roominfo').textContent=(solo?'혼자 연습하기':'방 '+code)+' · '+modes[mode];
-    show('invite',host);show('profile',!host&&!joined&&!solo);show('ready',joined&&!!player);show('start',host||!!solo);
+    show('invite',host);show('profile',!host&&!joined&&!solo);show('ready',joined&&!!player);
+    $('ready').disabled=!player?.ready&&mode!=='touch'&&activeMode!==mode;
+    if($('input').parentElement!==$('lobby'))$('lobby').append($('input'));
+    $('playercount').textContent=players.length+'/60';show('start',host||!!solo);
     if(solo){$('start').onclick=()=>{if(activeMode!==mode){notice('입력 켜기 / 테스트로 장치를 먼저 연결해 주세요.');return;}solo.start=Date.now()+3000;};}
     $('ready').textContent=player?.ready?'준비 취소':'준비 완료';
     const roster=JSON.stringify(players.map(p=>[p.name,p.skin,p.ready]));
     if(roster!==lastRoster){lastRoster=roster;$('people').replaceChildren();players.forEach(p=>{const li=document.createElement('li');li.textContent=p.name+' · '+sheep[p.skin]+' · '+(p.ready?'준비 완료':'대기 중');$('people').append(li);});}
     return;
   }
+  if(!done&&$('input').parentElement!==$('race'))$('race').append($('input'));
+  show('ready',phase==='lobby'&&joined&&!!player);
   if(done){
     if(resultRound!==round){resultRound=round;fillResult(rank);}
     $('podium').querySelectorAll('canvas').forEach((canvas,i)=>{
@@ -186,14 +225,24 @@ function frame(t){
   $('leader').textContent=leader?'👑 '+leader.name+' 선두':'';
   const combo=player&&clock()-start-player.last<=650?player.combo:0;
   $('stats').textContent=player?'박수 '+player.count+'회 · '+combo+'콤보'+(combo>=20?' · 황금양 모드':combo>=10?' · 슈퍼 부스터':combo>=5?' · 스피드 업':''):
-    rank.map((p,i)=>(i+1)+'위 '+p.name+' '+p.distance.toFixed(1)+'m').join(' · ');
+    rank.slice(0,3).map((p,i)=>(i+1)+'위 '+p.name+' '+p.distance.toFixed(1)+'m').join(' · ');
   $('boost').value=combo;
+  $('race').classList.toggle('large-field',players.length>8);
+  const standings=players.length>8?rank.map((p,i)=>(i+1)+'위 '+p.name+' '+p.distance.toFixed(1)+'m'):[];
+  const boardKey=standings.join('|');
+  if($('liveboard').dataset.key!==boardKey){
+    $('liveboard').dataset.key=boardKey;
+    $('liveboard').replaceChildren(...standings.map(text=>{const li=document.createElement('li');li.textContent=text;return li;}));
+  }
   show('tap',phase==='race'&&mode==='touch'&&(joined||!!solo));
   $('tap').style.filter=t-inputStamp<160?'brightness(1.25)':'';
   $('cheer').textContent=rank.length>1&&rank.at(-1)?.id===me?'괜찮아, 뒤에서부터 바람을 가르는 중이야!':'';
-  const animated=players.map(p=>{
+  const featured=players.length<=8?players:rank.slice(0,player&&!rank.slice(0,8).some(p=>p.id===me)?7:8);
+  if(players.length>8&&player&&!featured.some(p=>p.id===me))featured.push(player);
+  const animated=featured.map(entry=>{
+    const p=entry.id===me&&player?player:entry;
     const predicted={...p};
-    if(phase==='race')advance(predicted,Math.min(LIMIT,clock()-start,p.time+720));
+    if(phase==='race')advance(predicted,Math.max(p.time,Math.min(LIMIT,clock()-start,p.time+850)));
     const current=displays.get(p.id)??p.distance;
     const display=current+(predicted.distance-current)*(phase==='done'?.08:.19);
     displays.set(p.id,display);

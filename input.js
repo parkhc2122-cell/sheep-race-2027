@@ -5,9 +5,11 @@ export async function microphone(hit,status,sensitivity){
     stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
     ctx=new AudioContext();await ctx.resume();
     const source=ctx.createMediaStreamSource(stream), analyzer=ctx.createAnalyser();
-    analyzer.fftSize=1024;source.connect(analyzer);
+    analyzer.fftSize=1024;
+    const filter=ctx.createBiquadFilter();filter.type='highpass';filter.frequency.value=650;filter.Q.value=.55;
+    source.connect(filter).connect(analyzer);
     const data=new Float32Array(analyzer.fftSize),samples=[];
-    const start=performance.now();let floor=.005,previous=0,pending=null,last=-1000;
+    const start=performance.now();let floor=.0015,previous=0,pending=null,last=-1000;
     status('2초 동안 조용히 기다려 주세요.');
     function loop(now){
       if(closed)return;
@@ -17,11 +19,11 @@ export async function microphone(hit,status,sensitivity){
       const rms=Math.sqrt(energy/data.length),edge=high/(energy||1);
       if(now-start<2000)samples.push(rms);
       else{
-        if(samples.length){samples.sort((a,b)=>a-b);floor=Math.max(.002,samples[Math.floor(samples.length*.9)]);samples.length=0;status('박수를 쳐서 인식을 확인하세요.');}
-        const limit=Math.max(.012,floor*3.3)*2**((50-sensitivity())/38);
-        if(!pending&&now-last>=140&&rms>limit&&rms>previous*1.65&&peak>rms*2.4&&edge>.15)pending={now};
-        if(pending&&rms<limit*.85){if(now-pending.now<=105){last=now;hit();}pending=null;}
-        if(pending&&now-pending.now>105)pending=null;
+        if(samples.length){samples.sort((a,b)=>a-b);floor=Math.max(.0007,samples[Math.floor(samples.length*.8)]);samples.length=0;status('박수를 쳐서 인식을 확인하세요.');}
+        const limit=Math.max(.0035,floor*2.5)*2**((70-sensitivity())/32);
+        if(!pending&&now-last>=110&&rms>limit&&rms>previous*1.3&&peak>rms*1.8&&edge>.1)pending={now};
+        if(pending&&rms<Math.max(limit*.95,previous*.55)){if(now-pending.now<=115){last=now;hit();}pending=null;}
+        if(pending&&now-pending.now>115)pending=null;
         if(!pending&&rms<limit)floor=floor*.998+rms*.002;
       }
       previous=rms;frame=requestAnimationFrame(loop);
